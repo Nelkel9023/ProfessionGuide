@@ -1,0 +1,7 @@
+## Interface: 11200
+## Title: Profession Guide
+## Author: Cascaded
+## Notes: Interactive Leveling Guide for all Professions - Tailoring, Blacksmithing, Alchemy, Leatherworking, Engineering, Enchanting, Cooking, First Aid
+## Version: 1.0
+
+ProfessionGuide.lua
