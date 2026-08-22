@@ -2,6 +2,8 @@
 ## Title: Profession Guide
 ## Author: Cascaded
 ## Notes: Interactive Leveling Guide for all Professions - Tailoring, Blacksmithing, Alchemy, Leatherworking, Engineering, Enchanting, Cooking, First Aid
-## Version: 1.0
+## Version: 1.1
+## OptionalDeps: !!!ClassicAPI
+## X-ClassicAPI-Enhanced: Uses C_SpellBook.GetSkillLineRank + C_Timer when ClassicAPI.dll is loaded; auto-falls back to stock 1.12 API
 
 ProfessionGuide.lua

@@ -8,6 +8,22 @@
 
 local PG = CreateFrame("Frame", "ProfessionGuideFrame", UIParent)
 
+-- Extended API detection (ClassicAPI.dll backports modern API into 1.12.1;
+-- auto-detects and falls back to stock 1.12 API when absent)
+local HAS_CLASSIC_API = type(C_Timer) == "table" and type(C_SpellBook) == "table"
+
+-- SkillLine.dbc ids for direct rank lookup via C_SpellBook.GetSkillLineRank
+PG.skillIDs = {
+    ["Blacksmithing"]   = 164,
+    ["Leatherworking"]  = 165,
+    ["Alchemy"]         = 171,
+    ["Cooking"]         = 185,
+    ["Tailoring"]       = 197,
+    ["Engineering"]     = 202,
+    ["Enchanting"]      = 333,
+    ["First Aid"]       = 129,
+}
+
 -- Profession data database
 PG.guides = {
     -- TAILORING
@@ -256,7 +272,10 @@ function PG:Init()
     -- Close button
     self.closeBtn = CreateFrame("Button", nil, self, "UIPanelCloseButton")
     self.closeBtn:SetPoint("TOPRIGHT", -4, -4)
-    self.closeBtn:SetScript("OnClick", function() self:Hide() end)
+    self.closeBtn:SetScript("OnClick", function()
+        self:CancelTicker()
+        self:Hide()
+    end)
     
     -- Events
     self:RegisterEvent("TRADE_SKILL_SHOW")
@@ -284,6 +303,24 @@ function PG:PositionNextToProfession()
     end
 end
 
+function PG:StartTicker()
+    if self.ticker or not HAS_CLASSIC_API then return end
+    self.ticker = C_Timer.NewTicker(0.5, function()
+        if self:IsShown() then
+            self:Update()
+        else
+            self:CancelTicker()
+        end
+    end)
+end
+
+function PG:CancelTicker()
+    if self.ticker then
+        self.ticker:Cancel()
+        self.ticker = nil
+    end
+end
+
 function PG:OnEvent(event)
     if event == "TRADE_SKILL_SHOW" or event == "CRAFT_SHOW" then
         local prof = self:GetOpenProfession()
@@ -292,6 +329,13 @@ function PG:OnEvent(event)
             self:PositionNextToProfession()
             self:Show()
             self:Update()
+            -- Deferred re-read once skill data settles + live refresh while crafting
+            if HAS_CLASSIC_API then
+                C_Timer.After(0, function()
+                    if self:IsShown() then self:Update() end
+                end)
+                self:StartTicker()
+            end
         end
     elseif event == "TRADE_SKILL_UPDATE" or event == "CRAFT_UPDATE" then
         if self:IsShown() then
@@ -302,6 +346,7 @@ function PG:OnEvent(event)
             self:Update()
         end
     elseif event == "TRADE_SKILL_CLOSE" or event == "CRAFT_CLOSE" then
+        self:CancelTicker()
         self:Hide()
     end
 end
@@ -332,14 +377,22 @@ function PG:GetOpenProfession()
 end
 
 function PG:GetProfessionSkill(profession)
+    -- ClassicAPI path: id-keyed lookup returns (curRank, maxRank, tempBonus)
+    local skillID = self.skillIDs[profession]
+    if HAS_CLASSIC_API and skillID then
+        local cur, maxRank, modifier = C_SpellBook.GetSkillLineRank(skillID)
+        if cur then return cur, maxRank, modifier or 0 end
+        return nil
+    end
+    -- Stock 1.12 fallback: walk the skill window by position
     local numSkills = GetNumSkillLines()
     for i = 1, numSkills do
         local skillName, isHeader, _, skillRank, _, _, skillMaxRank = GetSkillLineInfo(i)
-        if not isHeader and skillName and skillName == profession then
-            return skillRank, skillMaxRank
+        if skillName == profession and not (isHeader == true or isHeader == 1) then
+            return skillRank, skillMaxRank, 0
         end
     end
-    return 0, 0
+    return nil
 end
 
 function PG:GetRecommendation(profession, skill)
@@ -360,17 +413,28 @@ end
 function PG:Update()
     if not self.currentProfession then return end
     
-    local skill, maxSkill = self:GetProfessionSkill(self.currentProfession)
-    if skill == 0 then return end
-    
-    self.currentSkill = skill
-    self.maxSkill = maxSkill
-    
+    local skill, maxSkill, bonus = self:GetProfessionSkill(self.currentProfession)
     local color = self.colors[self.currentProfession] or "|cffffffff"
     self.profText:SetText(color .. self.currentProfession .. "|r")
-    self.skillText:SetText(string.format("Skill: |cff00ff00%d|r / |cffffffff%d|r", skill, maxSkill))
-    
-    local rec = self:GetRecommendation(self.currentProfession, skill)
+
+    if not skill then
+        self.skillText:SetText("|cffff8080Not learned yet|r")
+        self.itemText:SetText("")
+        self.matText:SetText("")
+        self.noteText:SetText("")
+        return
+    end
+
+    self.currentSkill = skill
+    self.maxSkill = maxSkill
+
+    if (bonus or 0) > 0 then
+        self.skillText:SetText(string.format("Skill: |cff00ff00%d|r|cff00ccff(+%d)|r / |cffffffff%d|r", skill, bonus, maxSkill))
+    else
+        self.skillText:SetText(string.format("Skill: |cff00ff00%d|r / |cffffffff%d|r", skill, maxSkill))
+    end
+
+    local rec = self:GetRecommendation(self.currentProfession, skill + (bonus or 0))
     if not rec then return end
     
     if rec.spell then
@@ -396,6 +460,7 @@ function PG:SlashCommand(msg)
     
     if cmd == "show" or cmd == "" then
         if self:IsShown() then
+            self:CancelTicker()
             self:Hide()
         else
             -- Try to detect current profession
@@ -404,11 +469,18 @@ function PG:SlashCommand(msg)
                 self.currentProfession = prof
                 self:Show()
                 self:Update()
+                if HAS_CLASSIC_API then
+                    C_Timer.After(0, function()
+                        if self:IsShown() then self:Update() end
+                    end)
+                    self:StartTicker()
+                end
             elseif DEFAULT_CHAT_FRAME then
                 DEFAULT_CHAT_FRAME:AddMessage("|cffffd100[ProfessionGuide]|r Open a profession window first.")
             end
         end
     elseif cmd == "hide" then
+        self:CancelTicker()
         self:Hide()
     elseif cmd == "reset" then
         self:ClearAllPoints()
@@ -428,5 +500,6 @@ end
 PG:Init()
 
 if DEFAULT_CHAT_FRAME then
-    DEFAULT_CHAT_FRAME:AddMessage("|cffffd100[ProfessionGuide]|r Loaded. Type /pg to toggle. Supported: Tailoring, Blacksmithing, Leatherworking, Alchemy, Engineering, Enchanting, Cooking, First Aid")
+    local mode = HAS_CLASSIC_API and "|cff00ff00ClassicAPI enhanced|r" or "|cffffcc00stock 1.12|r"
+    DEFAULT_CHAT_FRAME:AddMessage("|cffffd100[ProfessionGuide]|r Loaded (" .. mode .. "). Type /pg to toggle. Supported: Tailoring, Blacksmithing, Leatherworking, Alchemy, Engineering, Enchanting, Cooking, First Aid")
 end
