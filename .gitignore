@@ -1,0 +1,20 @@
+# WoW addon gitignore
+
+# Ignore any local WoW files
+*.log
+*.txt
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE files
+.vscode/
+.idea/
+*.sublime-*
+
+# Temp files
+*~
+*.swp
+*.bak
